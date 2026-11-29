@@ -81,11 +81,42 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $stageName.zip" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after Inno Setup install" }
+          "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
+          Write-Output "Using Inno Setup compiler: $iscc"
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $stageDir = "..\dist\YtbDownloader-v$env:VERSION-win-x64"
+          & $env:ISCC_PATH "/DAppVersion=$env:VERSION" "/DStageDir=$stageDir" "installer/YtbDownloader.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+
+          $setup = Join-Path "dist" "YtbDownloader-v$env:VERSION-win-x64-Setup.exe"
+          if (-not (Test-Path $setup)) { throw "Installer not found: $setup" }
+
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $setup -Leaf)" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.zip
+            dist/*-Setup.exe
             dist/*.sha256
           generate_release_notes: true
           fail_on_unmatched_files: true
