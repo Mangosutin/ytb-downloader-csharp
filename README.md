@@ -12,7 +12,7 @@ Python 実装 `ytb-downloader` の C#/.NET (WPF + NotifyIcon) 移行プロジェ
 
 - Windows
 - .NET SDK 9.0（`net9.0-windows`。SDK 10 導入時は `TargetFramework` を `net10.0-windows` に変更可）
-- 実行時: `yt-dlp`, `ffmpeg`/`ffprobe`（既存運用に合わせて配置）
+- 実行時: `yt-dlp`, `ffmpeg` / `ffprobe`（既存運用に合わせて配置）
 
 ## ビルド
 
@@ -30,9 +30,9 @@ dotnet build src/YtbDownloader/YtbDownloader.csproj -c Release
 dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
-`EnableCompressionInSingleFile=true` は csproj に既定化しています。  
-実測出力サイズ: 約 70.96MB（self-contained, single-file, compression 有効）。  
-compression 無効時は約 162.53MB でした。  
+`EnableCompressionInSingleFile=true` は csproj に既定化しています。
+実測出力サイズ: 約 70.96MB（self-contained, single-file, compression 有効）。
+compression 無効時は約 162.53MB でした。
 publish 済み exe で `--version` / `--help` / 実ダウンロード / トレイ起動の動作確認済み。
 
 ## リリース（CI）
@@ -49,13 +49,29 @@ CI の処理内容:
 1. タグからバージョンを取得し、`VersionInfo.cs` の `AppVersion` と exe のバージョンに反映
 2. `win-x64` / self-contained / single-file で publish
 3. `YtbDownloader.exe`、`start-tray.bat`、`config.example.toml`、`README.md` を zip に同梱
-4. SHA-256 チェックサムを生成
-5. GitHub Release を作成し、zip とチェックサムを添付
+4. Inno Setup でインストーラ（`installer/YtbDownloader.iss`）をビルド
+5. zip とインストーラ両方の SHA-256 チェックサムを生成
+6. GitHub Release を作成し、zip・インストーラとチェックサムを添付
 
-- 成果物: `YtbDownloader-vX.Y.Z-win-x64.zip`
+- 成果物: `YtbDownloader-vX.Y.Z-win-x64.zip`（ポータブル版）と `YtbDownloader-vX.Y.Z-win-x64-Setup.exe`（インストーラ版）
 - ハイフン付きタグ（例: `v0.2.0-beta.1`）は prerelease として公開
 - `yt-dlp` / `ffmpeg` は同梱しません。PATH 上に置くか、`config.toml` の `yt_dlp_location` / `ffmpeg_location` で指定してください
 - zip 内の `start-tray.bat` は同じ階層の `YtbDownloader.exe` を起動します
+
+### インストーラ版について
+
+- インストール先は `%LOCALAPPDATA%\Programs\YtbDownloader`（ユーザー単位、管理者権限不要）。`config.toml` が exe と同じ場所にあり書き込みできる必要があるため、Program Files には入れません
+- スタートメニューに `--tray` 付きショートカットを作成します。デスクトップショートカットと Windows 起動時の自動起動（HKCU の Run 登録）は、インストール時のオプション（既定オフ）です
+- 初回インストール時のみ `config.example.toml` から `config.toml` を作成します。アップグレードで既存の `config.toml` は上書きされず、アンインストール時にも残ります
+- インストーラは未署名のため、初回実行時に Windows SmartScreen の警告が出る場合があります
+
+ローカルでインストーラだけビルドする場合（Inno Setup 6 が必要）:
+
+```powershell
+# publish 成果物を dist\stage に揃えてから
+ISCC.exe /DAppVersion=0.2.1 installer\YtbDownloader.iss
+# -> dist\YtbDownloader-v0.2.1-win-x64-Setup.exe
+```
 
 ## スモークテスト
 
