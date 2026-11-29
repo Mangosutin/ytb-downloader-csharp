@@ -28,11 +28,18 @@
   #define StageDir "..\dist\stage"
 #endif
 
+; Numeric file version for VersionInfoVersion (x.y.z). AppVersion may
+; carry a prerelease suffix (e.g. 0.2.1-beta.1), which is invalid there,
+; so CI passes FileVersion separately with the suffix stripped.
+#ifndef FileVersion
+  #define FileVersion AppVersion
+#endif
+
 [Setup]
 AppId={{B7C92D6E-8F41-4A3B-9D25-6E10A2F73C81}
 AppName={#MyAppName}
 AppVersion={#AppVersion}
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#FileVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
