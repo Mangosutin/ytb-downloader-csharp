@@ -12,7 +12,7 @@ Python 実装 `ytb-downloader` の C#/.NET (WPF + NotifyIcon) 移行プロジェ
 
 - Windows
 - .NET SDK 9.0（`net9.0-windows`。SDK 10 導入時は `TargetFramework` を `net10.0-windows` に変更可）
-- 実行時: `yt-dlp`, `ffmpeg` /ffprobe`（既存運用に合わせて配置）
+- 実行時: `yt-dlp`, `ffmpeg`/`ffprobe`（既存運用に合わせて配置）
 
 ## ビルド
 
@@ -30,9 +30,9 @@ dotnet build src/YtbDownloader/YtbDownloader.csproj -c Release
 dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
-`EnableCompressionInSingleFile=true` は csproj に既定化しています。 
-実測出力サイズ: 約 70.96MB（self-contained, single-file, compression 有効）。 
-compression 無効時は約 162.53MB でした。 
+`EnableCompressionInSingleFile=true` は csproj に既定化しています。  
+実測出力サイズ: 約 70.96MB（self-contained, single-file, compression 有効）。  
+compression 無効時は約 162.53MB でした。  
 publish 済み exe で `--version` / `--help` / 実ダウンロード / トレイ起動の動作確認済み。
 
 ## リリース（CI）
