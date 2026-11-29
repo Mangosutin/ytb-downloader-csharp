@@ -101,8 +101,10 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
+          $numericVersion = ($env:VERSION -split '-')[0]
+          if ($numericVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Cannot derive numeric version from $env:VERSION" }
           $stageDir = "..\dist\YtbDownloader-v$env:VERSION-win-x64"
-          & $env:ISCC_PATH "/DAppVersion=$env:VERSION" "/DStageDir=$stageDir" "installer/YtbDownloader.iss"
+          & $env:ISCC_PATH "/DAppVersion=$env:VERSION" "/DFileVersion=$numericVersion" "/DStageDir=$stageDir" "installer/YtbDownloader.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
 
           $setup = Join-Path "dist" "YtbDownloader-v$env:VERSION-win-x64-Setup.exe"
