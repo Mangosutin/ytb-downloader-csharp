@@ -25,6 +25,11 @@ public sealed class YtDlpBackend : IDownloadBackend
         @"\[download\]\s+(?<pct>\d+(?:\.\d+)?)%(?:\s+of\s+(?:~\s+)?[\d.]+\s*[KMGTPE]?i?B)?(?:\s+at\s+(?<speed>\S+))?(?:\s+ETA\s+(?<eta>\S+))?",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    // 項目単位のエラー行 (例: ERROR: [youtube] dQw4w9WgXcQ: Video unavailable)
+    private static readonly Regex ErrorEntryPattern = new(
+        @"^ERROR:\s*\[(?<extractor>[^\]]+)\]\s*(?<id>[A-Za-z0-9_-]{6,}):\s*(?<reason>.+?)\s*$",
+        RegexOptions.Compiled | RegexOptions.Multiline);
+
     // パイプラインが使用するオプションは上書きを許可しない。
     private static readonly HashSet<string> ReservedOptions = new(
         new[]
@@ -173,8 +178,28 @@ public sealed class YtDlpBackend : IDownloadBackend
                 .ConfigureAwait(false);
         }
 
+        // 情報取得の段階で判明した取得不可項目を記録する。
+        foreach (DownloadFailure failure in extraction.Failures)
+        {
+            if (request.AddFailure(failure.Url, failure.Title, failure.Reason))
+            {
+                AppLogger.Warn(
+                    $"取得できなかった項目: {failure.Url}: {failure.Reason}");
+            }
+        }
+
         if (extraction.IsPlaylist && extraction.Entries.Count == 0)
         {
+            if (request.HasFailures)
+            {
+                throw new InvalidOperationException(
+                    "プレイリストの項目を取得できませんでした: " +
+                    string.Join(
+                        " / ",
+                        request.Failures.Select(failure =>
+                            failure.Reason ?? failure.Url)));
+            }
+
             AppLogger.Info("すべて取得済みです。");
             request.Skipped = true;
             return;
@@ -258,12 +283,26 @@ public sealed class YtDlpBackend : IDownloadBackend
         ProcessResult result = await RunProcessAsync(
                 ResolveYtDlp(config), arguments, progressCallback, ct)
             .ConfigureAwait(false);
+        // 終了コードにかかわらず、stderr の項目単位エラーを記録する。
+        RecordDownloadFailures(
+            request, extraction, result.Stderr, result.ExitCode != 0);
         if (result.ExitCode != 0)
         {
             Log403Diagnostics(result.Stderr, config);
-            throw new InvalidOperationException(
-                $"yt-dlp の実行に失敗しました（終了コード {result.ExitCode}）: " +
-                Tail(result.Stderr, 2000));
+
+            // プレイリスト/アルバムでは、一部の項目が失敗しても yt-dlp は
+            // 残りの項目を取得して非ゼロで終了する。取得できたファイルが
+            // ある場合は、その項目だけ保存して処理を継続する。
+            if (result.Files.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"yt-dlp の実行に失敗しました（終了コード {result.ExitCode}）: " +
+                    Tail(result.Stderr, 2000));
+            }
+
+            AppLogger.Warn(
+                $"一部の項目をダウンロードできませんでした（{request.FailureCount}件）。" +
+                "取得できた項目のみ保存します。");
         }
 
         var downloaded = new List<(string File, MediaEntry Entry)>();
@@ -377,6 +416,9 @@ public sealed class YtDlpBackend : IDownloadBackend
             "--newline",
             "--progress",
             "--continue",
+            // プレイリスト/アルバム内の1件が失敗しても次の項目を続ける。
+            // (yt-dlp の既定動作だが、意図を明示して将来の変更に備える)
+            "--no-abort-on-error",
             "--retries", "3",
             "--fragment-retries", "3",
             "--download-archive", config.ArchiveFile,
@@ -484,6 +526,8 @@ public sealed class YtDlpBackend : IDownloadBackend
             "--dump-single-json",
             "--skip-download",
             "--no-progress",
+            // 取得できない項目があっても、残りの項目の情報は出力する。
+            "--no-abort-on-error",
         };
 
         if (config.ForceIpv4)
@@ -507,8 +551,18 @@ public sealed class YtDlpBackend : IDownloadBackend
         if (result.ExitCode != 0)
         {
             Log403Diagnostics(result.Stderr, config);
-            throw new InvalidOperationException(
-                "動画情報を取得できませんでした: " + Tail(result.Stderr, 2000));
+            // プレイリスト/アルバムでは一部の項目が取得できなくても、
+            // 残りの情報を JSON として出力して非ゼロ終了することがある。
+            // JSON が得られている場合は取得できた項目で続行する。
+            if (string.IsNullOrWhiteSpace(result.Stdout))
+            {
+                throw new InvalidOperationException(
+                    "動画情報を取得できませんでした: " + Tail(result.Stderr, 2000));
+            }
+
+            AppLogger.Warn(
+                "動画情報の取得で一部エラーが発生しました。" +
+                "取得できた項目のみ処理します。");
         }
         if (string.IsNullOrWhiteSpace(result.Stdout))
             throw new InvalidOperationException("動画情報を取得できませんでした。");
@@ -550,13 +604,22 @@ public sealed class YtDlpBackend : IDownloadBackend
             entries.Add(ToMediaEntry(root, title, uploader));
         }
 
+        List<DownloadFailure> failures = CollectFailedEntries(
+            result.Stderr,
+            entries,
+            isPlaylist,
+            id,
+            title,
+            url);
+
         return new ExtractionResult(
             isPlaylist,
             title,
             uploader,
             id,
             entries,
-            playlistCount);
+            playlistCount,
+            failures);
     }
 
     private static MediaEntry ToMediaEntry(
@@ -576,8 +639,113 @@ public sealed class YtDlpBackend : IDownloadBackend
         string? artist = GetStringOrNull(element, "artist")
             ?? GetStringOrNull(element, "artists");
 
-        return new MediaEntry(id, title, uploader, track, artist);
+        string? url = GetStringOrNull(element, "webpage_url");
+        if (url is null)
+        {
+            string flatUrl = GetString(element, "url");
+            if (flatUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                url = flatUrl;
+        }
+
+        return new MediaEntry(id, title, uploader, track, artist, url);
     }
+
+    /// <summary>
+    /// yt-dlp の stderr から項目単位のエラー行を拾い、
+    /// 取得できなかった動画の URL とタイトルを組み立てる。
+    /// </summary>
+    private static List<DownloadFailure> CollectFailedEntries(
+        string stderr,
+        IReadOnlyList<MediaEntry> entries,
+        bool isPlaylist,
+        string playlistId,
+        string? playlistTitle,
+        string playlistUrl)
+    {
+        var failures = new List<DownloadFailure>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match match in ErrorEntryPattern.Matches(stderr))
+        {
+            string id = match.Groups["id"].Value;
+            if (id.Length == 0 || !seen.Add(id))
+                continue;
+
+            string extractor = match.Groups["extractor"].Value;
+            string reason = match.Groups["reason"].Value.Trim();
+            MediaEntry? entry = entries.FirstOrDefault(
+                candidate => string.Equals(candidate.Id, id, StringComparison.Ordinal));
+
+            string url;
+            string? title;
+            if (entry is not null)
+            {
+                url = entry.Url ?? WatchUrl(entry.Id);
+                title = entry.Title;
+            }
+            else if (isPlaylist
+                && string.Equals(id, playlistId, StringComparison.Ordinal))
+            {
+                url = playlistUrl;
+                title = playlistTitle;
+            }
+            else if (extractor.StartsWith("youtube", StringComparison.OrdinalIgnoreCase))
+            {
+                url = WatchUrl(id);
+                title = null;
+            }
+            else
+            {
+                url = playlistUrl;
+                title = null;
+            }
+
+            failures.Add(new DownloadFailure(url, title, reason));
+        }
+
+        return failures;
+    }
+
+    /// <summary>
+    /// ダウンロード実行後の stderr から失敗項目を request に記録する。
+    /// </summary>
+    private static void RecordDownloadFailures(
+        DownloadRequest request,
+        ExtractionResult extraction,
+        string stderr,
+        bool failed)
+    {
+        List<DownloadFailure> failures = CollectFailedEntries(
+            stderr,
+            extraction.Entries,
+            extraction.IsPlaylist,
+            extraction.Id,
+            extraction.Title,
+            request.Url);
+
+        foreach (DownloadFailure failure in failures)
+        {
+            if (request.AddFailure(failure.Url, failure.Title, failure.Reason))
+            {
+                AppLogger.Warn(
+                    $"取得できなかった項目: {failure.Url}: {failure.Reason}");
+            }
+        }
+
+        // 個別の動画を特定できないエラーでも、失敗があったことは記録する。
+        if (failed && failures.Count == 0 && !request.HasFailures)
+        {
+            request.AddFailure(
+                request.Url,
+                extraction.Title,
+                "yt-dlp がエラーで終了しました");
+            AppLogger.Warn(
+                $"ダウンロードに失敗しました: {request.Url} " +
+                "(詳細はログを確認してください)");
+        }
+    }
+
+    private static string WatchUrl(string id) =>
+        $"https://www.youtube.com/watch?v={Uri.EscapeDataString(id)}";
 
     private async Task PostProcessAudioAsync(
         DownloadRequest request,
@@ -1233,7 +1401,8 @@ public sealed class YtDlpBackend : IDownloadBackend
         string Title,
         string Uploader,
         string? Track,
-        string? Artist);
+        string? Artist,
+        string? Url = null);
 
     private sealed record ExtractionResult(
         bool IsPlaylist,
@@ -1241,7 +1410,8 @@ public sealed class YtDlpBackend : IDownloadBackend
         string Uploader,
         string Id,
         List<MediaEntry> Entries,
-        int? PlaylistCount);
+        int? PlaylistCount,
+        List<DownloadFailure> Failures);
 
     private sealed record ProcessResult(
         int ExitCode,

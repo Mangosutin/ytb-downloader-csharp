@@ -85,13 +85,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\smoke-test.ps1
 
 | コンポーネント | 状態 |
 |---|---|
-| Queue | 実装済み（FIFO/priority/pause/resume/status、archive skip、例外継続） |
+| Queue | 実装済み（FIFO/priority/pause/resume/status、archive skip、例外継続、失敗の記録・通知） |
 | Clipboard | 実装済み（YouTube URL 抽出、末尾句読点除去） |
-| Core | 実装済み（yt-dlp 実行、playlist/index、Python 版準拠の audio 命名、メタデータ、MusicBrainz、音声ハッシュ、403 診断） |
+| Core | 実装済み（yt-dlp 実行、playlist/index、部分失敗の継続、Python 版準拠の audio 命名、メタデータ、MusicBrainz、音声ハッシュ、403 診断） |
 | TrayApp + ControlWindow | 実装済み（NotifyIcon、タイトル先行取得、単動画の優先実行、件数/進捗/速度表示、index 付きスクロール一覧、yt-dlp オプション透過） |
 | ToastWindow | 実装済み（自動 dismiss、実行中更新、ControlWindow 上に配置） |
 | Config | 実装済み（Tomlyn による TOML 読込、パス解決、型/値検証） |
-| Main/CLI | 実装済み（URL/--mode/--config/--linklist/--tray、env URL、アーカイブ事前スキップ、集計終了コード、トレイ起動時の yt-dlp オプション透過） |
+| Main/CLI | 実装済み（URL/--mode/--config/--linklist/--tray、env URL、アーカイブ事前スキップ、一部失敗を含む集計終了コード、トレイ起動時の yt-dlp オプション透過） |
 
 ## 使い方
 
@@ -120,6 +120,16 @@ powershell -ExecutionPolicy Bypass -File .\scripts\smoke-test.ps1
 - 実行中項目の進捗率・速度・ETA と、完了/待ち件数を表示します。
 - キュー一覧は index 付きでスクロールできるため、大量に積んでも見やすくなっています。
 - `tray_issues.txt` には失敗・曲名不明・ジャンル不明を記録します。MusicBrainz の `Music` はジャンルとして意味を成さないため、ジャンル不明として記録します。
+- ダウンロードに失敗したときは、トレイにトーストで通知します（一部失敗も含む）。
+
+### ダウンロード失敗時の動作
+
+- プレイリスト・アルバム・リンクリストでは、一部の曲が取得できなくても
+  取得できた曲だけを保存し、残りの処理を続けます。
+- 失敗した曲はログに記録します。トレイ実行中は `tray_issues.txt` の
+  「[1] ダウンロード失敗」にも記録し、トーストで通知します。
+- `--download-archive` により、失敗した曲は次回の実行で自動的に再試行されます。
+- リンクリスト実行時の終了コードは、1件でも失敗または一部失敗があれば 1 です。
 
 ### トレイ入力のオプション
 
