@@ -27,6 +27,12 @@ public sealed class DownloadQueue
 
     public event Action<QueueStatus>? StatusChanged;
 
+    /// <summary>
+    /// 1件の処理で取得できなかった項目があったときに発生する。
+    /// 全体失敗(Error あり)と一部失敗(Failures のみ)の両方を含む。
+    /// </summary>
+    public event Action<DownloadRequest>? DownloadFailed;
+
     public DownloadQueue(AppConfig config, IDownloadBackend backend)
     {
         _config = config;
@@ -213,16 +219,20 @@ public sealed class DownloadQueue
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 item.Error = "キャンセルされました";
-                IssueRecorder?.AddFailed(item.Url, item.Title);
+                if (!item.HasFailures)
+                    item.AddFailure(item.Url, item.Title, item.Error);
             }
             catch (Exception ex)
             {
                 item.Error = ex.Message;
+                // バックエンドが項目単位の失敗を記録済みなら、そちらを優先する。
+                if (!item.HasFailures)
+                    item.AddFailure(item.Url, item.Title, ex.Message);
                 AppLogger.Exception($"キューの処理に失敗しました: {item.Url}", ex);
-                IssueRecorder?.AddFailed(item.Url, item.Title);
             }
             finally
             {
+                ReportFailures(item);
                 lock (_lock)
                 {
                     if (ReferenceEquals(_running, item)) _running = null;
@@ -259,6 +269,29 @@ public sealed class DownloadQueue
             },
             progress => EmitProgress(item, progress),
             ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 取得できなかった項目を tray_issues.txt に記録し、購読者へ通知する。
+    /// プレイリストの一部失敗でも、取得できた項目の処理は継続する。
+    /// </summary>
+    private void ReportFailures(DownloadRequest item)
+    {
+        IReadOnlyList<DownloadFailure> failures = item.Failures;
+        if (failures.Count == 0)
+            return;
+
+        foreach (DownloadFailure failure in failures)
+            IssueRecorder?.AddFailed(failure.Url, failure.Title);
+
+        try
+        {
+            DownloadFailed?.Invoke(item);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"ダウンロード失敗の通知に失敗しました: {ex.Message}");
+        }
     }
 
     private void EmitProgress(DownloadRequest item, DownloadProgress progress)

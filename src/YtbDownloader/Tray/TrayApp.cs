@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows.Threading;
 using YtbDownloader.Clipboard;
 using YtbDownloader.Config;
+using YtbDownloader.Logging;
 using YtbDownloader.Queue;
 using WinForms = System.Windows.Forms;
 
@@ -23,6 +24,7 @@ public sealed class TrayApp : IDisposable
     private WinForms.NotifyIcon? _notifyIcon;
     private ControlWindow? _controlWindow;
     private Action<QueueStatus>? _statusHandler;
+    private Action<DownloadRequest>? _failureHandler;
     private bool _disposed;
 
     public TrayApp(
@@ -57,6 +59,9 @@ public sealed class TrayApp : IDisposable
         _statusHandler = status =>
             _dispatcher.BeginInvoke(() => ApplyStatus(status));
         _queue.StatusChanged += _statusHandler;
+        _failureHandler = request =>
+            _dispatcher.BeginInvoke(() => ShowFailureToast(request));
+        _queue.DownloadFailed += _failureHandler;
         _queue.Start();
     }
 
@@ -165,6 +170,20 @@ public sealed class TrayApp : IDisposable
         toast.Show();
     }
 
+    /// <summary>
+    /// ダウンロード失敗(全体/一部)をトーストで通知する。
+    /// 詳細は tray_issues.txt とログに残る。
+    /// </summary>
+    private void ShowFailureToast(DownloadRequest request)
+    {
+        string label = request.Error is not null
+            ? "ダウンロード失敗"
+            : $"一部失敗({request.FailureCount}件)";
+        string text = $"{label}: {DownloadRequest.Describe(request)}";
+        AppLogger.Warn(text);
+        ShowToast(text, request);
+    }
+
     private static System.Drawing.Icon LoadTrayIcon()
     {
         string path = Path.Combine(AppContext.BaseDirectory, "favicon.ico");
@@ -236,6 +255,12 @@ public sealed class TrayApp : IDisposable
         {
             _queue.StatusChanged -= _statusHandler;
             _statusHandler = null;
+        }
+
+        if (_failureHandler is not null)
+        {
+            _queue.DownloadFailed -= _failureHandler;
+            _failureHandler = null;
         }
 
         _queue.Stop();

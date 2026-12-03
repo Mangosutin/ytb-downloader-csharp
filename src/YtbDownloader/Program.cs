@@ -78,6 +78,7 @@ internal static class Program
                 int success = 0;
                 int skipped = 0;
                 int failed = 0;
+                int partial = 0;
 
                 foreach (LinkListItem item in items)
                 {
@@ -102,6 +103,16 @@ internal static class Program
                             skipped++;
                         else
                             success++;
+
+                        // プレイリスト/アルバム内の一部だけ失敗した場合も、
+                        // 取得できた項目は保存済みとして扱い、失敗数を集計する。
+                        if (request.HasFailures)
+                        {
+                            partial += request.FailureCount;
+                            AppLogger.Warn(
+                                $"一部の項目を取得できませんでした: {url} " +
+                                $"({request.FailureCount}件)");
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -113,8 +124,8 @@ internal static class Program
 
                 AppLogger.Info(
                     $"リンクリスト処理結果: 成功={success}, " +
-                    $"スキップ={skipped}, 失敗={failed}");
-                return failed > 0 ? 1 : 0;
+                    $"スキップ={skipped}, 失敗={failed}, 一部失敗={partial}件");
+                return failed > 0 || partial > 0 ? 1 : 0;
             }
 
             string? singleUrl = ResolveUrl(options.Url);
@@ -131,7 +142,17 @@ internal static class Program
                 return 2;
             }
 
-            RunDownload(singleUrl, singleMode, config, downloadBackend);
+            DownloadRequest singleRequest =
+                RunDownload(singleUrl, singleMode, config, downloadBackend);
+            if (singleRequest.HasFailures)
+            {
+                AppLogger.Warn(
+                    $"{singleRequest.FailureCount}件の項目を取得できませんでした。" +
+                    "取得できた項目は保存済みです。");
+                AppLogger.Info("処理が終了しました。");
+                return 1;
+            }
+
             AppLogger.Info("処理が終了しました。");
             return 0;
         }

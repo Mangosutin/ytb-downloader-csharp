@@ -2,8 +2,17 @@ using YtbDownloader.Core;
 
 namespace YtbDownloader.Queue;
 
+/// <summary>
+/// ダウンロードできなかった項目。プレイリスト/アルバムの一部失敗や、
+/// リンクリストの1件失敗を表す。
+/// </summary>
+public sealed record DownloadFailure(string Url, string? Title, string? Reason);
+
 public sealed class DownloadRequest
 {
+    private readonly object _failuresLock = new();
+    private readonly List<DownloadFailure> _failures = [];
+
     public required string Url { get; set; }
     public required string Mode { get; set; } // audio|video
     public string Description { get; set; } = "";
@@ -14,6 +23,47 @@ public sealed class DownloadRequest
     public bool Done { get; set; }
     public bool Skipped { get; set; }
     public string? Error { get; set; }
+
+    /// <summary>取得できなかった項目の一覧(スレッドセーフなスナップショット)。</summary>
+    public IReadOnlyList<DownloadFailure> Failures
+    {
+        get
+        {
+            lock (_failuresLock) return _failures.ToArray();
+        }
+    }
+
+    public int FailureCount
+    {
+        get
+        {
+            lock (_failuresLock) return _failures.Count;
+        }
+    }
+
+    public bool HasFailures => FailureCount > 0;
+
+    /// <summary>
+    /// 取得できなかった項目を記録する。新規に追加した場合のみ true を返す
+    /// (同じ URL は重複しない)。
+    /// </summary>
+    public bool AddFailure(string? url, string? title = null, string? reason = null)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+
+        lock (_failuresLock)
+        {
+            if (_failures.Any(failure =>
+                    string.Equals(failure.Url, url, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            _failures.Add(new DownloadFailure(url, title, reason));
+            return true;
+        }
+    }
 
     /// <summary>トレイ入力で指定された yt-dlp オプション。</summary>
     public IReadOnlyList<string> ExtraArgs { get; init; } = [];
